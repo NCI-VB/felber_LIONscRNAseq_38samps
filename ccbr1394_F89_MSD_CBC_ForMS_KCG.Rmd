@@ -1131,9 +1131,6 @@ rownames(df_to_plot2) <- intersect(rownames(curr_ann_row), rownames(df_for_hm))
 
 
 
-
-
-
 ### AVERAGE log2 Fold-change (FC) relative to D1 of same Vax dose {.tabset}
 
 prior of 0.5 added to all counts to enable log2FC of 0 eosinophils 
@@ -1503,4 +1500,14 @@ xfun::embed_file(file.path(outputTABLES_dir,paste0(params$study_name,"_list_of_s
 
 
 ```
+
+
+
+
+## Session info
+
+```{r sessioninfo}
+sessionInfo()
+```
+
 
