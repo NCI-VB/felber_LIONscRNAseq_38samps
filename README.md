@@ -6,15 +6,15 @@ This repo contains the raw data and code used to produce the figures in the manu
 
 ### MSD and CBC data
 
-- raw datasets used can be found in input_data/ccbr1394_list_of_rawdatasets.xlsx
+- raw datasets used can be found in input_data/ccbr1394_F89_MSD_CBC_list_of_rawdatasets.xlsx
 
-- plotted values for each MSD/CBC figure panel can be found in outputs/ccbr1394_list_of_plotted.xlsx
+- plotted values for each MSD/CBC figure panel can be found in outputs/ccbr1394_F89_MSD_CBC_list_of_plotted.xlsx
 
-- statistical analysis results can be found in outputs/ccbr1394_list_of_stats.xlsx
+- statistical analysis results can be found in outputs/ccbr1394_F89_MSD_CBC_list_of_stats.xlsx
 
-- all code can be found in ccbr1394_F89_MSD_ForMS_KCG.Rmd
+- all code can be found in ccbr1394_F89_MSD_CBC_ForMS_KCG.Rmd
 
-- the fully rendered report with a tab for each figure panel can be found in outputs/ccbr1394_F89_MSD_ForMS_KCG.html
+- the fully rendered report with a tab for each figure panel can be found in outputs/ccbr1394_F89_F89_MSD_CBC_ForMS_KCG.html
 
 ### scRNAseq data
 
