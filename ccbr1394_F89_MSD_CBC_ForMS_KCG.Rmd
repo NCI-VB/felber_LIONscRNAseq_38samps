@@ -1,0 +1,1506 @@
+---
+title: "CCBR-1394: Felber, F89 HIVenvDNA/LION V1-V8 MSD & CBC"
+author: "Kate Goldfarbmuren"
+date: "`r Sys.Date()`"
+output: 
+  html_document:
+    toc: FALSE
+editor_options:
+  
+  chunk_output_type: console
+params:  
+  ### where the raw data is stored
+  parent_dir: "~/../../Volumes/NCI_VB/felber/ccbr1394_F89_MSDetc_KCG/ForMS"
+  input_dir: "~/../../Volumes/NCI_VB/felber/ccbr1394_F89_MSDetc_KCG/ForMS/input_data"
+  
+  ### where is this code file
+  ### general functions, shouldn't change
+  code_path: "~/../../Volumes/NCI_VB/goldfarbmurenkc/github/VaccineBranch/Felber/ccbr1394_F89_MSD_CBC_ForMS_KCG.Rmd"
+  functions_path: "~/../../Volumes/NCI_VB/goldfarbmurenkc/github/VaccineBranch/general"
+  ### study name 
+  
+  ### cutoffs
+  study_name: "ccbr1394_F89_MSD_CBC"
+
+  MSDprior_to_use: 0
+  CPprior_to_use: 1e-5 ### next lowest value after zero is 2.73e-3
+  pCutoff: 0.05
+  FCcutoff: 1.0
+---
+
+
+```{r setup, include=FALSE}
+# more substantial setup for your document
+knitr::opts_chunk$set(echo = FALSE, 
+                      fig.width = 9, 
+                      fig.height = 9, 
+                      dev = "png", #change to pdf to make all editable
+                      cache = FALSE,
+                      warning = FALSE,
+                      message = FALSE)
+
+
+DT::datatable(
+  matrix(), extensions="Buttons",
+  options = list(dom = 'Blfrtip',
+                 buttons = c('copy', 'csv', 'excel', 'pdf', 'print'),
+                 iDisplayLength = 25,
+                 lengthMenu = list(c(10,25,50,-1),
+                                             c(10,25,50,"All")))
+)
+
+
+```
+
+```{r paths_lists, warning=FALSE, include=FALSE}
+############################################################
+# generate output directories
+############################################################
+parent_dir = params$parent_dir
+input_dir = params$input_dir
+
+#### generate
+outputIMAGES_dir = paste0(parent_dir,"/IMAGES")
+outputTABLES_dir = paste0(parent_dir,"/TABLES")
+outputRData_dir = paste0(parent_dir,"/RData")
+outputEnrichr_dir = paste0(parent_dir,"/TABLES/Enrichr")
+output_dirs <- c(outputIMAGES_dir, outputTABLES_dir, outputRData_dir, outputEnrichr_dir)
+
+for (curr_dir in output_dirs){
+  if(!(file.exists(file.path(curr_dir)))){
+    dir.create(file.path(curr_dir), showWarnings = TRUE)
+  }
+}
+code_path = params$code_path
+functions_path = params$functions_path
+```
+
+
+```{r source_pkgs, warning=FALSE, include=FALSE}
+############################################################
+# packages & functions
+############################################################
+# package list
+list.of.packages=c("openxlsx","readxl", "tidyverse","cowplot", "pheatmap","ggpubr","eulerr", "enrichR","knitr","broom","kableExtra","gtsummary",#"org.Hs.eg.db",
+"gridExtra","DT","downloadthis","ggbeeswarm","ggrepel",#"plotly",
+"ggplotify","strex","dendsort","RColorBrewer","colorspace","EnhancedVolcano",#"limma","edgeR",
+"corrplot","flextable","dendextend","ggalluvial","officer","geepack","lmerTest","rstatix","psych")
+
+
+#install as needed
+new.packages <- list.of.packages[!(list.of.packages %in% installed.packages()[,"Package"])]
+if(length(new.packages)) BiocManager::install(new.packages)
+
+# source common functions, need to have NCI_VB mounted to run this
+source(file.path(functions_path,"CommonFunctions_KCG.R"))
+
+# Rmd functions
+source(file.path(functions_path,'Rmd_functions_KCG.R'))
+
+# load packages
+invisible(lapply(list.of.packages, library, character.only = TRUE))
+```
+
+
+
+```{r loadData}
+
+######### read in file
+xlsx_file_path <- file.path(params$input_dir,paste0(params$study_name,"_rawdata.xlsx"))
+
+tab_names<-openxlsx::getSheetNames(xlsx_file_path)
+### list with separate element for each tab
+list_of_datasets <- lapply(tab_names,
+                           openxlsx::read.xlsx,xlsxFile=xlsx_file_path)
+names(list_of_datasets) <- tab_names
+
+
+
+list_of_plotted <- list()
+```
+
+
+### for log2 of MSD, prior = `r as.double(params$MSDprior_to_use)`
+
+### for cell pops, no prior since no log2FC
+
+#### GLM for differential expression with time
+
+#### NO scaling of log2(value) for model (since this puts the estimate in non-real units)
+
+
+
+# {.tabset}
+
+## **MSD** {.tabset}
+
+
+
+``` {r metadata_summary_table}
+
+msd_meta <- list_of_datasets[["metadata"]]
+
+#### MSD
+as.data.frame.matrix(table(msd_meta$vax_dose, msd_meta$timepoint))  %>%
+  rownames_to_column("vaccine dose") %>%
+  flextable() %>%
+  theme_zebra() %>%
+  set_caption("MSD: Number of Macaques for each VaccineDose/Timepoint") 
+
+
+```
+
+
+### log2 Fold-change (FC) relative to D1 of same Vax dose {.tabset}
+
+$log2FC = log_2(MSD_{V_XD_Y} + `r as.double(params$MSDprior_to_use)`) - log_2(MSD_{V_XD_1} + `r as.double(params$MSDprior_to_use)`)$
+
+
+``` {r diff_counts_setup_vsD1sameDose}
+df <- list_of_datasets[["MSD"]]
+
+annot <- msd_meta
+  
+  
+
+id_var_of_interest <- "Mac_dose_day"
+var_of_interest <- "dose_day" ### matches groups in contrasts, no MacaqueID
+
+
+## set contrasts for each vax/day combination
+contrasts <- c("V1_D2-V1_D1","V1_D3-V1_D1","V1_D4-V1_D1","V1_D8-V1_D1",
+               "V2_D2-V2_D1","V2_D3-V2_D1","V2_D4-V2_D1","V2_D8-V2_D1",
+               "V3_D2-V3_D1","V3_D3-V3_D1","V3_D4-V3_D1","V3_D8-V3_D1",
+               "V4_D2-V4_D1","V4_D4-V4_D1","V4_D8-V4_D1",
+               "V5_D2-V5_D1","V5_D4-V5_D1","V5_D8-V5_D1",
+               "V6_D2-V6_D1","V6_D4-V6_D1","V6_D8-V6_D1",
+               "V7_D2-V7_D1","V7_D4-V7_D1","V7_D8-V7_D1",
+               "V8_D2-V8_D1","V8_D3-V8_D1","V8_D4-V8_D1","V8_D8-V8_D1"
+               )
+
+### To name output files
+contrast_name <- "MSDvsD1sameDose"
+BarbaraOrder <- "" ### none set
+
+fig_name_to_use <- "Fig3b_MSD"
+
+```
+
+``` {r diff_counts_calcs, echo = FALSE, include = FALSE}
+## select which samples from annotation that are in the df (all in this case)
+annot <- annot %>% filter(!!rlang::sym(id_var_of_interest) %in% colnames(df))
+
+
+for(n in seq_along(contrasts)){
+  c <- contrasts[n]
+  print(c)
+  test <- unlist(str_split(c,"-"))[1]
+  ref  <- unlist(str_split(c,"-"))[2]
+  
+  ## generate dataframes with only contrast n
+  annot.c <- annot %>% filter(!!rlang::sym(var_of_interest) %in% c(test,ref))
+  samples_in_contrast <- annot.c[,id_var_of_interest]
+  
+  df.c <- df[ , c("Gene",samples_in_contrast)]
+  row.names(df.c) <- df$Gene
+  df.c$Gene <- NULL
+  
+  ## designate test/reference samples
+  test.samples <- annot.c %>% filter(!!rlang::sym(var_of_interest) %in% test) %>% pull(!!rlang::sym(var_of_interest) )
+  ref.samples  <- annot.c %>% filter(!!rlang::sym(var_of_interest) %in% ref)  %>% pull(!!rlang::sym(var_of_interest) )
+  
+  
+  df.t <- as.data.frame(t(df.c))
+  
+  df.t$MacaqueID <- apply(array(row.names(df.t)),1,function(z) annot[which(annot[,id_var_of_interest] == z), "MacaqueID"])
+  
+  df.ret <- as.data.frame(matrix(nrow=length(row.names(df.c)),ncol=length(unique(df.t$MacaqueID)),dimnames=list(row.names(df.c),paste0(unique(df.t$MacaqueID),"__",test,"-",ref))))
+  
+  for(i in 1:nrow(df.ret)){
+    gene <- row.names(df.ret)[i]
+    for(j in 1:ncol(df.ret)){
+      col.nam <- colnames(df.ret)[j]
+      MacaqueID <- unlist(str_before_nth(col.nam,"__",1))
+      contrast <- unlist(str_after_nth(col.nam,"__",1))
+      t.level <- unlist(str_split(contrast,"-"))[1]
+      r.level <- unlist(str_split(contrast,"-"))[2]
+      
+      test.sample <- paste0(MacaqueID,"__",t.level)
+      ref.sample  <- paste0(MacaqueID,"__",r.level)
+      
+      #Do we actually have both levels?
+      if(!all(c(test.sample,ref.sample) %in% row.names(df.t))){
+        df.ret[i,j] <- NA
+        next
+      }
+      
+      #Are either NA?
+      if( is.na(df.t[test.sample,gene]) | is.na(df.t[ref.sample,gene]) ){
+        df.ret[i,j] <- NA
+        next                
+      }
+      
+      df.ret[i,j] <- df.t[test.sample,gene] - df.t[ref.sample,gene]
+    }
+  }
+  
+  df.ret <- df.ret %>% rownames_to_column("Gene")
+  if(n == 1){
+    diff_counts <- df.ret
+  }else{
+    diff_counts <- merge(diff_counts,df.ret,by="Gene")
+  }
+}
+
+
+## remove columns with all NAs
+diff_counts <- diff_counts %>%
+  select_if(~ !all(is.na(.)))
+
+col.nam <- colnames(diff_counts)[colnames(diff_counts) != "Gene"]
+Macaque <- apply(array(col.nam),1,function(z) unlist(str_before_nth(z,"__",1)))
+contrast <- apply(array(col.nam),1,function(z) unlist(str_after_nth(z,"__",1)))
+diff_metadata <- data.frame(id_var_of_interest=col.nam, MacaqueID = Macaque, contrast = contrast) %>%
+  `colnames<-`(c(id_var_of_interest,"MacaqueID","contrast"))
+
+
+write.csv(diff_counts, file.path(outputTABLES_dir,paste0(params$study_name,"_diff_counts_",contrast_name,".csv")), row.names = FALSE, quote = FALSE)
+write.csv(diff_metadata, file.path(outputTABLES_dir,paste0(params$study_name,"_diff_metadata_",contrast_name,".csv")), row.names = FALSE, quote = FALSE)
+
+```
+
+
+```{r DE_setup_vsD1sameDose}
+## load log2 data
+df <- list_of_datasets[["MSD"]]
+## load metadata
+targetfile_full <- msd_meta
+
+## set contrasts for each vax/day combination
+contrasts_of_interest <- c("V1_D2-V1_D1","V1_D3-V1_D1","V1_D4-V1_D1","V1_D8-V1_D1",
+               "V2_D2-V2_D1","V2_D3-V2_D1","V2_D4-V2_D1","V2_D8-V2_D1",
+               "V3_D2-V3_D1","V3_D3-V3_D1","V3_D4-V3_D1","V3_D8-V3_D1",
+               "V4_D2-V4_D1","V4_D4-V4_D1","V4_D8-V4_D1",
+               "V5_D2-V5_D1","V5_D4-V5_D1","V5_D8-V5_D1",
+               "V6_D2-V6_D1","V6_D4-V6_D1","V6_D8-V6_D1",
+               "V7_D2-V7_D1","V7_D4-V7_D1","V7_D8-V7_D1",
+               "V8_D2-V8_D1","V8_D3-V8_D1","V8_D4-V8_D1","V8_D8-V8_D1"
+               )
+
+### To name output files
+contrast_name <- "MSDvsD1sameDose"
+
+### prep list
+list_of_stats <- list()
+list_of_numAnimals <- list()
+
+### set vax doses to use for DE
+groups_for_DE <- c("V1","V2","V3","V4","V5","V6","V7","V8")
+
+
+timepoint_factor_order <- c("D1","D2","D3","D4","D8")
+```
+
+
+
+
+```{r differential_expressionCWT}
+#### try glm
+
+curr_df_long <- df %>% ## has rows = variables, columns = samples (including animal, group, inj, time), ALREADY LOG2
+  #### remove rownames
+  rownames_to_column() %>%
+  dplyr::select(-rowname) %>%
+  dplyr::rename(variable = Gene) %>%
+  ### make longer to separate Macaque & TimePoint (includes group inj time or group time) 
+  tidyr::pivot_longer(cols=!variable, names_to = "sampleName", values_to = "log2_value") 
+
+######### separate by group for clarity
+for(group_for_DE in  groups_for_DE){
+  
+  
+  
+  
+  if(grepl("vs",group_for_DE)){
+    group1 <- str_before_first(group_for_DE,"vs")
+    group2 <- str_after_first(group_for_DE,"vs")
+    curr_contrasts <- contrasts_of_interest[grepl(group1,contrasts_of_interest) & grepl(paste0("-",group2),contrasts_of_interest)]
+  }else{
+    curr_contrasts <- contrasts_of_interest[grepl(group_for_DE, contrasts_of_interest)]
+    
+  }
+
+
+### select comparisons to make: time1 - time2
+
+TimePoints_to_compare <- data.frame(
+  "time1"=c(ifelse(grepl("\\(",curr_contrasts),str_before_nth(curr_contrasts,"-",2),str_before_first(curr_contrasts,"-"))),
+  "time2"=c(ifelse(grepl("\\(",curr_contrasts),str_after_nth(curr_contrasts,"-",2),str_after_first(curr_contrasts,"-")))
+) %>%
+  ### remove interaction terms for now
+  dplyr::filter(!grepl("\\(",time1))
+
+ ## designate samples
+  if(grepl("vs",group_for_DE)){
+    samples_for_deg_analysis1 <-c(colnames(df)[grep(group1, colnames(df))],colnames(df)[grep(group2, colnames(df))])
+  }else{
+    if(length(groups_for_DE) == 1){
+      samples_for_deg_analysis1 <- colnames(df)
+    }else{
+    samples_for_deg_analysis1 <- colnames(df)[grep(group_for_DE, colnames(df))]
+    }
+  }
+  samples_for_deg_analysis <- samples_for_deg_analysis1[samples_for_deg_analysis1 != "Gene"]
+
+
+### generate dataframe: rows = samples, columns = variables and group for comparison (= TimePoint)
+curr_df <- curr_df_long %>% 
+  ### trim to samples_for_deg_analysis
+  dplyr::filter(sampleName %in% samples_for_deg_analysis) %>%
+  dplyr::mutate( ### combine variable + timepoint
+                MacaqueID = str_before_first(sampleName,"__"),
+                TimePoint = str_after_first(sampleName,"__"), ### includes group and vaccine dose
+                sampleName = NULL
+                ) %>%
+
+  ### make wider into dataset format
+  tidyr::pivot_wider(names_from = "variable", values_from = "log2_value") 
+
+
+
+  ## prep pvaldf
+  p_value_df2 <- data.frame("rowname" = unique(curr_df_long$variable))
+  numAnimals_df <- data.frame("rowname" = unique(curr_df_long$variable))
+  
+  
+  for (npt in 1:dim(TimePoints_to_compare)[1]){
+    
+    ### select animals with both timepoints
+    animal_df <- as.data.frame.matrix(table(curr_df$MacaqueID, curr_df$TimePoint)) %>%
+      dplyr::select(!!!rlang::syms(c(TimePoints_to_compare$time2[npt],TimePoints_to_compare$time1[npt]))) %>%
+      ## rename to generic
+      dplyr::rename(time2=1, time1=2) %>%
+      dplyr::mutate(combo = (time2+time1)) %>%
+      dplyr::filter(combo ==2) %>%
+      rownames_to_column()
+ 
+      
+     #trim to only the 2 TimePoints, will remove vars without these TimePoint
+      curr_df2 <- curr_df %>% 
+        # only animals with both timepoints
+        dplyr::filter(MacaqueID %in% animal_df$rowname) %>%
+
+        # only rows with time1 or time2
+        dplyr::filter(TimePoint %in% c(TimePoints_to_compare$time1[npt],TimePoints_to_compare$time2[npt])) %>% 
+        ## remove variables with all na
+        dplyr::select(where(function(x) !all(is.na(x)))) %>%
+        #### prep for glm
+        dplyr::mutate(TimePoint_f = factor(TimePoint, c(TimePoints_to_compare$time2[npt],TimePoints_to_compare$time1[npt])),
+                      ID_f = factor(MacaqueID)) %>%
+        dplyr::arrange(ID_f)
+      
+         ### select variables with both TimePoints
+    curr_vars <- colnames(curr_df2)[-which(colnames(curr_df2) %in% c("MacaqueID","TimePoint","TimePoint_f","ID_f"))]
+
+      
+
+      ######## get rid of columns that don't have data for both timepoints
+           ######### only for columns that are not all NAs
+      NA_columns_tp1 <- curr_df2[which(curr_df2$TimePoint == TimePoints_to_compare$time1[npt]),] %>% keep(~all(is.na(.x))) %>% names #https://www.statology.org/r-find-columns-with-all-na/
+      NA_columns_tp2 <- curr_df2[which(curr_df2$TimePoint == TimePoints_to_compare$time2[npt]),] %>% keep(~all(is.na(.x))) %>% names   
+      ####### also remove columns with all zeros for both timepoints
+      allZero_columns <- which(colSums(curr_df2[,intersect(colnames(curr_df2),curr_vars)]) == 0) %>% names
+      
+      ####### finally, remove columns with no animals that have both timepoints
+      noOverlap_columns <- c()
+      ## also save animals and number of animals
+      curr_num_animals_df_prep <- data.frame(matrix(nrow=0,ncol=7))
+      for(curr_column in c(1,3,5,7)){
+        class(curr_num_animals_df_prep[,curr_column]) <- "character"
+      }
+      for(curr_column in c(2,4,6)){
+        class(curr_num_animals_df_prep[,curr_column]) <- "numeric"
+      }
+     colnames(curr_num_animals_df_prep) <- c("rowname",
+                                              paste0("numAnimals_",TimePoints_to_compare$time1[npt]),
+                                              paste0("whichAnimals_",TimePoints_to_compare$time1[npt]),
+                                              paste0("numAnimals_",TimePoints_to_compare$time2[npt]),
+                                              paste0("whichAnimals_",TimePoints_to_compare$time2[npt]),
+                                              paste0("numAnimals_both",TimePoints_to_compare$time1[npt],"AND",str_after_last(TimePoints_to_compare$time2[npt],"__")),
+                                             
+                                             paste0("whichAnimals_both",TimePoints_to_compare$time1[npt],"AND",str_after_last(TimePoints_to_compare$time2[npt],"__")))
+      
+      for(curr_v in intersect(colnames(curr_df2),curr_vars)){
+        animals_tp1 <- curr_df2[which(curr_df2$TimePoint == TimePoints_to_compare$time1[npt]),c("MacaqueID",curr_v)] %>%
+          dplyr::filter(!is.na(!!rlang::sym(curr_v)))
+        animals_tp2 <- curr_df2[which(curr_df2$TimePoint == TimePoints_to_compare$time2[npt]),c("MacaqueID",curr_v)] %>%
+          dplyr::filter(!is.na(!!rlang::sym(curr_v)))
+        if(length(intersect(animals_tp1$MacaqueID,animals_tp2$MacaqueID)) == 0){
+          noOverlap_columns <- c(noOverlap_columns,curr_v)
+        }else{
+          noOverlap_columns <- noOverlap_columns
+        }
+        ### add to animals df
+        curr_v_ann <- data.frame(curr_v,
+                        length(animals_tp1$MacaqueID),
+                        paste(animals_tp1$MacaqueID,collapse = ", "),
+                        length(animals_tp2$MacaqueID),
+                        paste(animals_tp2$MacaqueID,collapse = ", "),
+                        length(intersect(animals_tp1$MacaqueID,animals_tp2$MacaqueID)),
+                        paste(intersect(animals_tp1$MacaqueID,animals_tp2$MacaqueID), collapse = ', '))
+        
+        colnames(curr_v_ann) <- colnames(curr_num_animals_df_prep)
+        curr_num_animals_df_prep <- rbind(curr_num_animals_df_prep, curr_v_ann)
+        
+      }
+      
+ 
+      
+      
+      
+      
+      nonNA_columns <- setdiff(setdiff(setdiff(setdiff(curr_vars, NA_columns_tp1), NA_columns_tp2),allZero_columns),noOverlap_columns)
+      
+      ### if there are any columns with data for both TimePoints, compute for those columns
+      if(length(nonNA_columns)>0){
+        new_variable_mat_prep <- data.frame(as.matrix(data.matrix(curr_df2[,nonNA_columns])))
+          
+        colnames(new_variable_mat_prep) <- nonNA_columns
+        new_variable_mat <- new_variable_mat_prep %>%
+          ### remove if all have identical value
+          select(where(~n_distinct(.) > 1)) %>%
+          as.matrix(.)
+        
+##### no scaling of glm - if do, then makes the estimate not in real units, but p-values should be the same with/without scaling
+        curr_p_raw <- apply(new_variable_mat, 2, function(x) coef(summary(geeglm(x ~ TimePoint_f, id=ID_f, data = curr_df2, family="gaussian", corstr="exchangeable")))[2,'Pr(>|W|)'])
+        curr_p_adj <- p.adjust(curr_p_raw, method = 'BH')
+        curr_est <- apply(new_variable_mat, 2, function(x) coef(summary(geeglm(x ~ TimePoint_f, id=ID_f, data = curr_df2, family="gaussian", corstr="exchangeable")))[2,'Estimate'])
+        
+        ### calculate curr FC
+        curr_FCcalc <- 2^curr_est
+        curr_FCcalc <- ifelse(curr_FCcalc<1,-1/curr_FCcalc,curr_FCcalc)
+
+
+        #### no singular errors = good!
+
+            
+        
+        curr_p_df <- data.frame(curr_FCcalc,curr_est, curr_p_raw, curr_p_adj) %>%
+          rownames_to_column()
+        
+        colnames(curr_p_df) <- c("rowname",
+                                 paste0(TimePoints_to_compare$time1[npt],"-",
+                                        TimePoints_to_compare$time2[npt],"_FC"),
+                                 paste0(TimePoints_to_compare$time1[npt],"-",
+                                        TimePoints_to_compare$time2[npt],"_log2FC"),
+                                 paste0(TimePoints_to_compare$time1[npt],"-",
+                                        TimePoints_to_compare$time2[npt],"_pval"),
+                                 paste0(TimePoints_to_compare$time1[npt],"-",
+                                        TimePoints_to_compare$time2[npt],"_adjpval"))
+        
+        
+        
+        ###### if there are no columns with nonNA data for this TimePoint, then add nothing
+      }else{
+        curr_p_df <- data.frame("rowname"=curr_vars,
+                                "FC"=NA,
+                                "est"=NA, 
+                                "pval"=NA,
+                                "adjpval"=NA) 
+        colnames(curr_p_df) <- c("rowname",
+                                 paste0(TimePoints_to_compare$time1[npt],"-",
+                                        TimePoints_to_compare$time2[npt],"_FC"),
+                                 paste0(TimePoints_to_compare$time1[npt],"-",
+                                        TimePoints_to_compare$time2[npt],"_log2FC"),
+                                 paste0(TimePoints_to_compare$time1[npt],"-",
+                                        TimePoints_to_compare$time2[npt],"_pval"),
+                                 paste0(TimePoints_to_compare$time1[npt],"-",
+                                        TimePoints_to_compare$time2[npt],"_adjpval"))
+        
+      }
+      
+      
+      p_value_df2 <- dplyr::full_join(p_value_df2, curr_p_df, by="rowname")
+      numAnimals_df <- dplyr::full_join(numAnimals_df, curr_num_animals_df_prep, by = "rowname")
+      
+
+  
+  }
+  
+
+            list_of_stats[[paste0(ifelse(group_for_DE == "aveVax", fig_name_to_use, group_for_DE),"_",contrast_name)]] <- p_value_df2
+      list_of_numAnimals[[paste0(ifelse(group_for_DE == "aveVax", fig_name_to_use, group_for_DE),"_",contrast_name)]] <- numAnimals_df
+      
+
+}
+
+### as excel
+openxlsx::write.xlsx(list_of_stats, file = file.path(outputTABLES_dir,paste0(params$study_name,"_", contrast_name,"_glm_degs.xlsx")),rowNames=FALSE)
+
+openxlsx::write.xlsx(list_of_numAnimals, file = file.path(outputTABLES_dir,paste0(params$study_name,"_", contrast_name,"_glm_numAnimals.xlsx")),rowNames=FALSE)
+
+### also save as rdata
+saveRDS(list_of_stats, file = file.path(outputRData_dir,paste0(params$study_name,"_", contrast_name,"_glm_degs.rds")))
+saveRDS(list_of_numAnimals, file = file.path(outputRData_dir,paste0(params$study_name,"_", contrast_name,"_glm_numAninals.rds")))
+
+```
+
+
+
+
+``` {r heatmapsROWANN_vsD1sameDose, results='asis', fig.width = 20}
+
+########### load FC dataset
+df <- read.csv(file.path(outputTABLES_dir,paste0(params$study_name,"_diff_counts_",contrast_name,".csv")), header = TRUE, check.names = FALSE)
+#df <- diff_counts
+
+
+  ### groups to include
+  #samples_to_include <- colnames(df)[grepl(paste(group_to_include, collapse='|'),colnames(df))]
+  #### all for now
+  samples_to_include <- colnames(df)
+  
+  ## subset df to include only samples_to_include, remove Gene column after setting it as rownames
+  df.orig <- df %>% dplyr::select(one_of(c("Gene",samples_to_include)))
+  df.mat <- df.orig[ , (colnames(df.orig) != "Gene" )] %>% as.data.frame
+  row.names(df.mat) <- df.orig$Gene
+  df.mat <- as.data.frame(df.mat) %>%
+    ### remove rows that are all NAs
+    filter(rowSums(is.na(.)) != ncol(.))
+  
+  
+  ############## load col annotation
+  annot <- read.csv(file.path(outputTABLES_dir,paste0(params$study_name,"_diff_metadata_",contrast_name,".csv")), header = TRUE)
+  #annot <- diff_metadata
+  annot %>% dplyr::filter(!!rlang::sym(id_var_of_interest) %in% samples_to_include) -> annot
+  
+  
+  
+  ########## for aves
+  if(grepl(paste(c("aves","Env"), collapse = '|'), contrast_name)){
+    
+    annotation_col <- data.frame(annot[,c("contrast",id_var_of_interest)]) %>%
+    mutate(Timepoint=factor(str_before_first(contrast,"-"),timepoint_factor_order), 
+           MacaqueID=str_before_first(!!rlang::sym(id_var_of_interest),"__"),
+           contrast = NULL) %>%
+    arrange(Timepoint,MacaqueID) %>%
+    mutate(MacaqueID=NULL) %>%
+    column_to_rownames(id_var_of_interest)
+  
+    
+  }else{
+  ## add additional columns for color bar ease
+  annotation_col_prep <- data.frame(annot[,c("contrast",id_var_of_interest)]) %>%
+    mutate(Vaccine_dose=factor(str_before_first(contrast, "_"), c("V1","V2","V3","V4","V5","V6","V7","V8")),
+           Timepoint=factor(str_before_first(str_after_first(contrast,"_"),"-"),timepoint_factor_order), 
+           MacaqueID=str_before_first(!!rlang::sym(id_var_of_interest),"__"),
+           contrast = NULL) %>%
+    arrange(Vaccine_dose,Timepoint,MacaqueID) %>%
+    mutate(MacaqueID=NULL) 
+  
+  ### also collect vsVaccine_Dose
+  if(contrast_name == "D1vsD1"){
+    
+    annotation_col <- annotation_col_prep %>%
+      dplyr::mutate(vsVaccine_dose = factor(str_before_last(str_after_first(Mac_dose_day,"-"),"_"),c("V1","V2","V3","V4","V5","V6","V7","V8"))) %>%
+      dplyr::relocate(vsVaccine_dose) %>%
+      ## arrange
+      dplyr::arrange(Vaccine_dose,vsVaccine_dose) %>%
+    column_to_rownames(id_var_of_interest)
+  }else{
+    
+    annotation_col <- annotation_col_prep %>%
+    column_to_rownames(id_var_of_interest)
+  }
+  }
+  
+  
+  
+  ############## add row annotation with sig change for FC
+  #list_of_stats <- readRDS(file=file.path(outputRData_dir,paste0(params$study_name,"_",params$date_for_saving,"_", contrast_name,"_glm_degs.rds")))
+  
+  ### combine all vax dose into same dataframe
+
+  
+  pval_df <- data.frame("rowname"=df$Gene)
+  
+  
+  for(group_to_include in groups_for_DE){
+        curr_pval_df <- list_of_stats[[paste0(ifelse(group_to_include == "aveVax", fig_name_to_use, group_to_include),"_",contrast_name)]]
+    pval_df <- dplyr::left_join(pval_df,curr_pval_df,by = "rowname")
+  }
+  #### trim out contrasts with nested comparisons
+  pval_df_trim <- pval_df[,which(str_count(colnames(pval_df),"-") < 2) ]
+  
+  
+  ########### for FDR or raw-p
+  adj_or_raw_list <- list("FDR"=c("adjpval"),
+                          "p-raw"=c("pval"))
+  
+  for(ar in 1:length(adj_or_raw_list)){
+    
+    adj_or_raw <- adj_or_raw_list[[ar]]
+    change_sig_name <- names(adj_or_raw_list)[ar]
+    
+    
+    cat("#### ",
+        paste0(change_sig_name," < ", as.double(params$pCutoff), ", log2FC > ", as.double(params$FCcutoff), " {.tabset}"),
+        "\n")
+    cat("\n")
+    
+    
+    
+    annotation_row1 <- data.frame("rowname"=pval_df$rowname)
+    for(curr_contrast in rev(unique(annot$contrast))){
+      ### trim to curr contrast
+      curr_pval_df <- pval_df_trim[,c("rowname",colnames(pval_df_trim)[grepl(curr_contrast,colnames(pval_df_trim))])]
+      ### rename column names to be generic
+      orig_names <- colnames(curr_pval_df)
+      simp_names <- ifelse(grepl("_",orig_names),str_after_last(orig_names,"_"),orig_names)
+      colnames(curr_pval_df) <- simp_names
+      curr_pval_df <- curr_pval_df %>%
+        dplyr::mutate(dir = ifelse(!!rlang::sym(adj_or_raw) < as.double(params$pCutoff),
+                                   ifelse(log2FC > as.double(params$FCcutoff),"up", ifelse(log2FC > 0, "up_p_only",
+                                                                                          ifelse(log2FC < (-1)*as.double(params$FCcutoff),"down",ifelse(log2FC < 0, "down_p_only","p_only")))),"not_sig"))
+      curr_df <- curr_pval_df[,c("rowname","dir")] %>%
+        dplyr::mutate(dir = factor(dir, c("up","up_p_only","not_sig","down_p_only","down")))
+      colnames(curr_df) <- c("rowname",paste0(str_remove_all(str_replace_all(curr_contrast,"-","vs"),paste0(group_to_include,"__")),"_dir"))
+      
+      annotation_row1 <- dplyr::left_join(annotation_row1,curr_df, by = "rowname")
+    }
+    
+    #### make rowname rownames
+    annotation_row <- annotation_row1 %>%
+      column_to_rownames("rowname")
+    
+    
+    
+    
+    
+    
+    ############## annotation_colors
+    
+    
+    if(contrast_name == "D1vsD1"){
+      
+       annotation_colors <-  list(Vaccine_dose = c(V1="darkslategray1",V2="turquoise2",V3="turquoise3",V4="turquoise4",
+                                         V5="darkorange1",V6="darkorange3",V7="darkorange4",V8="seagreen1"),
+                                  vsVaccine_dose = c(V1="darkslategray1",V2="turquoise2",V3="turquoise3",V4="turquoise4",
+                                         V5="darkorange1",V6="darkorange3",V7="darkorange4",V8="seagreen1"),
+                           Timepoint = c(D1="grey25",D2="grey45",D3="grey60",D4="grey75",D8="grey90"))
+    
+
+      
+      gaps_df_prep <- annotation_col[,c("Vaccine_dose","vsVaccine_dose")] %>%
+        dplyr::mutate(vaxVsVax = paste0(Vaccine_dose,"vs",vsVaccine_dose))
+         gaps_df <- data.frame(table(gaps_df_prep$vaxVsVax)) %>%
+      filter(Freq > 0) %>%
+      mutate(cumsum = cumsum(Freq))
+          scale_range = 3
+    
+    }else{
+      
+      
+      if(grepl("aves",contrast_name)){
+        
+          annotation_colors <-  list(Timepoint = c(D2="grey45",D3="grey60",D8="grey75",D22="grey90"))
+    
+
+         gaps_df <- data.frame(table(annotation_col$Timepoint)) %>%
+      filter(Freq > 0) %>%
+      mutate(cumsum = cumsum(Freq))
+          scale_range = 3
+
+        
+      }else{
+        
+        if(grepl("Env",contrast_name)){
+                 annotation_colors <-  list(
+                           Timepoint = c(medium="grey25",Env="grey90")
+                           )
+                 
+                 
+                          gaps_df <- data.frame(table(annotation_col$Timepoint)) %>%
+      filter(Freq > 0) %>%
+      mutate(cumsum = cumsum(Freq))
+                           scale_range = 10
+        }else{
+      
+       annotation_colors <-  list(Vaccine_dose = c(V1="darkslategray1",V2="turquoise2",V3="turquoise3",V4="turquoise4",
+                                         V5="darkorange1",V6="darkorange3",V7="darkorange4",V8="seagreen1"),
+                           Timepoint = c(D1="grey25",D2="grey45",D3="grey60",D4="grey75",D8="grey90"))
+    
+
+         gaps_df <- data.frame(table(annotation_col$Vaccine_dose)) %>%
+      filter(Freq > 0) %>%
+      mutate(cumsum = cumsum(Freq))
+          scale_range = 3
+         
+        }
+      }
+    
+    }
+       row_ann_colors <- list(dir = c(up="red",up_p_only="lightpink",not_sig="grey95",down_p_only="skyblue",down="blue"))
+    
+    for(curr_col in colnames(annotation_row)){
+      curr_row_ann_colors <- row_ann_colors
+      ### rename row_ann_colors
+      names(curr_row_ann_colors) <- curr_col
+      ### add element
+      annotation_colors <- c(annotation_colors,curr_row_ann_colors)
+    }
+    
+    
+    
+    
+    #mycols = colorRampPalette(c("#06228a","white","#800101"))(1000)
+    mycols = diverging_hcl(n=100, palette="Blue-Red 3")
+   
+    #breakscale <- c(-scale_range,seq(-scale_range+0.1,scale_range-0.1, length.out=length(mycols)-1),scale_range)
+    breakscale <- seq(-1*scale_range, scale_range, length=100)
+    
+
+    cat(paste0("##### ", " all animals plotted {.tabset}","\n"))
+    cat("\n")
+
+    
+    cat(paste0("###### ", " alphabetical","\n"))
+    cat("\n")
+    p <- pheatmap(df.mat[,rownames(annotation_col)], scale="none", col = mycols,
+                  breaks=breakscale, clustering_method="ward.D2",
+                  gaps_col = c(unique(gaps_df$cumsum)), border_color = NA,
+                  na_col = "lightyellow",
+                  cluster_rows = FALSE, cluster_cols = FALSE,
+                  annotation_col = annotation_col,show_colnames = FALSE,
+                  annotation_row = annotation_row,
+                  annotation_colors = annotation_colors
+    )
+    p
+    
+    
+    cat("\n")
+    cat(' \n \n') ### this is the key!
+    
+    
+      cat(paste0("###### ", " clustered ","\n"))
+    cat("\n")
+   
+        p <- pheatmap(df.mat[,rownames(annotation_col)], scale="none", col = mycols,
+                  breaks=breakscale, clustering_method="ward.D2",
+                  gaps_col = c(unique(gaps_df$cumsum)), border_color = NA,
+                  na_col = "lightyellow",
+                  #cluster_rows = FALSE, 
+                  cluster_cols = FALSE,
+                  annotation_col = annotation_col,show_colnames = FALSE,
+                  annotation_row = annotation_row,
+                  annotation_colors = annotation_colors
+    )
+    p
+    
+    
+    cat("\n")
+    cat(' \n \n') ### this is the key!
+    
+
+    
+    
+      cat(paste0("###### ", " sorted ","\n"))
+    cat("\n")
+    
+    curr_ann_row <- dplyr::arrange(annotation_row,  annotation_row[,rev(colnames(annotation_row))])
+    
+    p <- pheatmap(df.mat[intersect(rownames(curr_ann_row), rownames(df.mat)),rownames(annotation_col)], 
+                  scale="none", col = mycols,
+                  
+                  breaks=breakscale, clustering_method="ward.D2",
+                  gaps_col = c(unique(gaps_df$cumsum)), border_color = NA,
+                  na_col = "lightyellow",
+                  cluster_rows = FALSE, cluster_cols = FALSE,
+                  annotation_col = annotation_col,show_colnames = FALSE,
+                  annotation_row = curr_ann_row,
+                  annotation_colors = annotation_colors
+    )
+    p
+    
+    
+    cat("\n")
+    cat(' \n \n') ### this is the key!
+    
+        
+    
+    if(length(BarbaraOrder) > 1){
+        cat(paste0("###### ", " BarbaraOrder ","\n"))
+    cat("\n")
+    p <- pheatmap(df.mat[intersect(BarbaraOrder, rownames(df.mat)),rownames(annotation_col)], scale="none", col = mycols,
+                  breaks=breakscale, clustering_method="ward.D2",
+                  gaps_col = c(unique(gaps_df$cumsum)), border_color = NA,
+                  na_col = "lightyellow",
+                  cluster_rows = FALSE, 
+                  cluster_cols = FALSE,
+                  annotation_col = annotation_col,show_colnames = FALSE,
+                  annotation_row = annotation_row,
+                  annotation_colors = annotation_colors
+    )
+    p
+    
+    
+    cat("\n")
+    cat(' \n \n') ### this is the key!
+    
+    }else{
+        cat("\n")
+    cat(' \n \n') ### this is the key!
+
+    }
+    
+    
+    ##### not for Env
+   # if(contrast_name != "EnvVsMed"){
+    ################## now log2 FC est
+      cat(paste0("##### ", " log2FC est {.tabset}","\n"))
+    cat("\n")
+
+    ### annotation row is the same
+      ####### generate df_for_hm (log2FC est)
+    df_for_hm <- pval_df_trim %>%
+      ### trim to only log2FC est
+      dplyr::select(rowname,!!!rlang::syms(colnames(.)[grepl("_log2FC",colnames(.))])) %>%
+      ### remove "_log2FC" 
+      `colnames<-`(c(str_remove_all(colnames(.),"_log2FC"))) %>%
+      column_to_rownames()
+      
+  
+    ######## trim annotation_col
+    annotation_col_est <- annotation_col %>%
+      rownames_to_column() %>%
+      ## remove animal
+      dplyr::mutate(rowname = str_after_first(rowname,"__")) %>%
+      ## make unique
+      unique(.) %>%
+      ## remove rownames generated by unique
+      rownames_to_column("toss") %>%
+      dplyr::select(-toss) %>%
+      column_to_rownames()
+    
+    
+    
+    ### gaps for columns
+    
+    if(grepl(paste(c("aves","Env"), collapse = '|'),contrast_name)){
+       gaps_df_est <- data.frame(table(annotation_col_est$Timepoint)) %>%
+      filter(Freq > 0) %>%
+      mutate(cumsum = cumsum(Freq))
+       if(grepl("Env", contrast_name)){
+         gaps_df_est$cumsum <- NULL ### no gaps for one column
+       }
+  
+    }else{
+         gaps_df_est <- data.frame(table(annotation_col_est$Vaccine_dose)) %>%
+      filter(Freq > 0) %>%
+      mutate(cumsum = cumsum(Freq))
+  
+    }
+    
+df_to_plot <- data.frame(df_for_hm[,rownames(annotation_col_est)])
+colnames(df_to_plot) <- rownames(annotation_col_est)
+rownames(df_to_plot) <- rownames(df_for_hm)
+    
+       cat(paste0("###### ", " alphabetical","\n"))
+    cat("\n")
+    p <- pheatmap(df_to_plot, scale="none", col = mycols,
+                  breaks=breakscale, clustering_method="ward.D2",
+                  gaps_col = c(unique(gaps_df_est$cumsum)), 
+                  border_color = NA,
+                  na_col = "lightyellow",
+                  cluster_rows = FALSE, cluster_cols = FALSE,
+                  annotation_col = annotation_col_est,show_colnames = FALSE,
+                  annotation_row = annotation_row,
+                  annotation_colors = annotation_colors
+    )
+    p
+    
+    
+    cat("\n")
+    cat(' \n \n') ### this is the key!
+    
+    
+    cat(paste0("###### ", " sorted {.active}","\n"))
+    cat("\n")
+    
+    curr_ann_row <- dplyr::arrange(annotation_row,  annotation_row[,rev(colnames(annotation_row))])
+    
+    df_to_plot2 <- data.frame(df_to_plot[intersect(rownames(curr_ann_row), rownames(df_for_hm)),])
+colnames(df_to_plot2) <- rownames(annotation_col_est)
+rownames(df_to_plot2) <- intersect(rownames(curr_ann_row), rownames(df_for_hm))
+    
+    p <- pheatmap(df_to_plot2, 
+                  scale="none", col = mycols,
+                  na_col = "lightyellow",
+                  breaks=breakscale, clustering_method="ward.D2",
+                  gaps_col = c(unique(gaps_df_est$cumsum)), border_color = NA,
+                  cluster_rows = FALSE, cluster_cols = FALSE,
+                  annotation_col = annotation_col_est,show_colnames = FALSE,
+                  annotation_row = curr_ann_row,
+                  annotation_colors = annotation_colors
+    )
+    p
+    
+    
+    cat("\n")
+    cat(' \n \n') ### this is the key!
+    
+    if(contrast_name != "EnvVsMed"){
+    cat(paste0("###### ", " clustered ","\n"))
+    cat("\n")
+    df_for_hm_Clust <- df_to_plot %>%
+                    ### remove rows wtih all na
+                    dplyr::filter(if_any(everything(), ~ !is.na(.)))
+    
+    ######### for heatmapsROWANN_D1vsD1, need to remove IL27ELISA since no shared columns with IFNg
+    if(contrast_name == "D1vsD1"){
+      
+       cat(paste0(" ",rownames(df_for_hm_Clust)[41]," not plotted since no overlap with ",
+                  rownames(df_for_hm_Clust)[29]," or " ,
+                  rownames(df_for_hm_Clust)[36]," " ,"\n"))
+    cat("\n")
+      
+      p <- pheatmap(df_for_hm_Clust[1:40,]
+                    , 
+                  scale="none", col = mycols,
+                  breaks=breakscale, clustering_method="ward.D2",
+                  gaps_col = c(unique(gaps_df_est$cumsum)), border_color = NA,
+                  na_col = "lightyellow",
+                  #cluster_rows = FALSE, 
+                  cluster_cols = FALSE,
+                  annotation_col = annotation_col_est,show_colnames = FALSE,
+                  annotation_row = annotation_row,
+                  annotation_colors = annotation_colors
+    )
+    p
+    
+    cat("\n")
+    cat(' \n \n') ### this is the key!
+    
+     cat(paste0(" ",rownames(df_for_hm_Clust)[29]," & ", 
+                  rownames(df_for_hm_Clust)[36]," not plotted since no overlap with ",
+                  rownames(df_for_hm_Clust)[41]," " ,"\n"))
+    cat("\n")
+      
+    
+    
+     p <- pheatmap(df_for_hm_Clust[c(1:28,30:35,37:41),]
+                    , 
+                  scale="none", col = mycols,
+                  breaks=breakscale, clustering_method="ward.D2",
+                  gaps_col = c(unique(gaps_df_est$cumsum)), border_color = NA,
+                  na_col = "lightyellow",
+                  #cluster_rows = FALSE, 
+                  cluster_cols = FALSE,
+                  annotation_col = annotation_col_est,show_colnames = FALSE,
+                  annotation_row = annotation_row,
+                  annotation_colors = annotation_colors
+    )
+    p
+    
+    cat("\n")
+    cat(' \n \n') ### this is the key!
+    
+    }else{
+      
+    
+    
+    p <- pheatmap(df_for_hm_Clust
+                    , 
+                  scale="none", col = mycols,
+                  breaks=breakscale, clustering_method="ward.D2",
+                  gaps_col = c(unique(gaps_df_est$cumsum)), border_color = NA,
+                  na_col = "lightyellow",
+                  #cluster_rows = FALSE, 
+                  cluster_cols = FALSE,
+                  annotation_col = annotation_col_est,show_colnames = FALSE,
+                  annotation_row = annotation_row,
+                  annotation_colors = annotation_colors
+    )
+    p
+    
+    
+    cat("\n")
+    cat(' \n \n') ### this is the key!
+    
+    }
+    
+    }
+    
+    
+    
+      
+    if(length(BarbaraOrder) == 1){
+      if(ar == 2 & grepl("ave",contrast_name)){   
+         ### if no barbara order then label this one
+           cat(paste0("#### ", "  **",fig_name_to_use,"**: p-raw, log2FC > 1, log2FC est, sorted","\n"))
+    cat("\n")
+      }else{
+         cat(paste0("###### ",   "Barbara order","\n"))
+    cat("\n")
+      }
+    
+      p <- pheatmap(df_to_plot2, 
+                  scale="none", col = mycols,
+                  na_col = "lightyellow",
+                  breaks=breakscale, clustering_method="ward.D2",
+                  gaps_col = c(unique(gaps_df_est$cumsum)), border_color = NA,
+                  cluster_rows = FALSE, cluster_cols = FALSE,
+                  annotation_col = annotation_col_est,show_colnames = FALSE,
+                  annotation_row = curr_ann_row,
+                  annotation_colors = annotation_colors
+    )
+    p
+    
+    
+    cat("\n")
+    cat(' \n \n') ### this is the key!
+     }
+    
+     cat("\n")
+    cat(' \n \n') ### this is the key!
+ 
+
+    
+      
+    if(length(BarbaraOrder) > 1){
+      if(ar == 2 & grepl("ave",contrast_name)){
+           cat(paste0("#### ", "  **",fig_name_to_use,"**: p-raw, log2FC > 1, log2FC est, Barbara order","\n"))
+    cat("\n")
+      }else{
+           cat(paste0("###### ",   "Barbara order","\n"))
+    cat("\n")
+      }
+    
+
+    
+      p <- pheatmap(df_for_hm[intersect(BarbaraOrder, rownames(df_for_hm)),rownames(annotation_col_est)], 
+                  scale="none", col = mycols,
+                  na_col = "lightyellow",
+                  breaks=breakscale, clustering_method="ward.D2",
+                  gaps_col = c(unique(gaps_df_est$cumsum)), border_color = NA,
+                  cluster_rows = FALSE, cluster_cols = FALSE,
+                  annotation_col = annotation_col_est,show_colnames = FALSE,
+                  annotation_row = curr_ann_row,
+                  annotation_colors = annotation_colors
+    )
+    p
+    
+
+    
+    
+    cat("\n")
+    cat(' \n \n') ### this is the key!
+    
+    }else{
+        cat("\n")
+    cat(' \n \n') ### this is the key!
+
+    }
+    
+    
+    
+  }
+  
+ cat("\n")
+    cat(' \n \n') ### this is the key!
+    
+    
+
+    
+        #### save last plot to list of plotted
+    if(length(BarbaraOrder) > 1){
+      ### plotted in Barbara order
+      plotted_df <- df_for_hm[intersect(BarbaraOrder, rownames(df_for_hm)),rownames(annotation_col_est)]
+    }else{
+      ### no Barbara order: save what was plotted (sorted by annotation_row)
+      plotted_df <- df_to_plot2
+    }
+    list_of_plotted[[fig_name_to_use]] <- plotted_df %>%
+      rownames_to_column() %>%
+      dplyr::left_join(rownames_to_column(curr_ann_row))
+    
+    
+
+ 
+```
+
+
+
+
+
+
+### AVERAGE log2 Fold-change (FC) relative to D1 of same Vax dose {.tabset}
+
+prior of 0.5 added to all counts to enable log2FC of 0 eosinophils 
+
+AVERAGE ACROSS VACCINE DOSES ($log2FC = log_2(CP_{V_XD_Y} + 0.5) - log_2(CP_{V_XD_1} + 0.5)$)
+
+
+
+
+```{r DE_setup_vsD1ave___MSD}
+
+############ first save the ave log2FC for each animal
+### To name output files
+contrast_name_sep <- "MSDvsD1sameDose"
+contrast_name <- "MSDvsD1aveByVax"
+
+
+######## save average log2FC df
+df_ave <- read.csv(file.path(outputTABLES_dir,paste0(params$study_name,"_diff_counts_",contrast_name_sep,".csv")), header = TRUE, check.names = FALSE) %>%
+  ### make longer
+  tidyr::pivot_longer(!Gene, names_to = "animal_contrast", values_to = "log2FC") %>%
+  ### separate animal and contrast
+  dplyr::mutate(MacaqueID = str_before_first(animal_contrast,"__"),
+                contrast = str_after_first(animal_contrast,"__"),
+                dayonly = paste0("aveVax_",str_before_first(str_after_first(contrast,"_"),"-"),"-aveVax_D1")) %>%
+  ### average across vax doses
+  dplyr::group_by(Gene,MacaqueID,dayonly) %>%
+  dplyr::summarise(avelog2FC = mean(log2FC, na.rm = TRUE)) %>%
+  ungroup() %>%
+  ### return to wide
+  dplyr::mutate(animal_contrast = paste0(MacaqueID,"__",dayonly)) %>%
+  dplyr::select(animal_contrast,Gene,avelog2FC) %>%
+  tidyr::pivot_wider(names_from = "animal_contrast", values_from = avelog2FC) 
+
+
+df_ave_meta <- data.frame("Mac_dose_day"=setdiff(colnames(df_ave),"Gene")) %>%
+  dplyr::mutate(MacaqueID = str_before_first(Mac_dose_day,"__"),
+                contrast = str_after_first(Mac_dose_day,"__"))
+
+write.csv(df_ave, file.path(outputTABLES_dir,paste0(params$study_name,"_diff_counts_",contrast_name,".csv")), row.names = FALSE, quote = FALSE)
+write.csv(df_ave_meta, file.path(outputTABLES_dir,paste0(params$study_name,"_diff_metadata_",contrast_name,".csv")), row.names = FALSE, quote = FALSE)
+
+
+
+
+## load log2 data
+df <- list_of_datasets[["MSD"]]%>%
+  ### make longer
+  tidyr::pivot_longer(!Gene, names_to = "animal_contrast", values_to = "value") %>%
+  ### separate macaque & day from dose
+  dplyr::mutate(MacaqueID = str_before_first(animal_contrast,"__"),
+                contrast = str_after_first(animal_contrast,"__"),
+                day = str_after_first(contrast,"_")) %>%
+  ### average across vax doses
+  dplyr::group_by(Gene,MacaqueID,day) %>%
+  dplyr::summarise(value = mean(value, na.rm = TRUE)) %>%
+  dplyr::ungroup() %>%
+  
+  dplyr::mutate(vaccine = "aveVax",
+                Mac_dose_day = paste0(MacaqueID,"__",vaccine,"_",day)) %>%
+                
+  ### remove unndeede columns & make wide
+  dplyr::select(Mac_dose_day,Gene,value) %>%
+  tidyr::pivot_wider(names_from = "Mac_dose_day", values_from = "value") 
+## load metadata
+targetfile_full <- data.frame("Mac_dose_day"=setdiff(colnames(df),"Gene")) %>%
+  dplyr::mutate(MacaqueID = str_before_first(Mac_dose_day,"__"),
+                dose_day = str_after_first(Mac_dose_day,"__"),
+                vax_dose = str_before_first(dose_day,"_"),
+                timepoint = str_after_first(dose_day,"_"))
+  
+
+## set contrasts for each vax/day combination
+contrasts_of_interest <- c("aveVax_D2-aveVax_D1","aveVax_D3-aveVax_D1","aveVax_D4-aveVax_D1","aveVax_D8-aveVax_D1"
+               )
+
+
+### set vax doses to use for DE
+groups_for_DE <- c("aveVax")
+
+
+timepoint_factor_order <- c("D1","D2","D3","D4","D8")
+```
+
+
+
+
+
+```{r differential_expressionCWT___MSDave, ref.label=c('differential_expressionCWT')}
+```
+
+
+``` {r heatmapsROWANN_vsD1sameDose____MSDave, ref.label=c('heatmapsROWANN_vsD1sameDose'), results='asis', fig.width = 10}
+
+```
+
+
+
+
+
+
+
+
+
+## **CBC** {.tabset}
+
+### log2 Fold-change (FC) relative to D1 of same Vax dose {.tabset}
+
+prior of 0.5 added to all counts to enable log2FC of 0 eosinophils 
+
+$log2FC = log_2(CP_{V_XD_Y} + 0.5) - log_2(CP_{V_XD_1} + 0.5)$
+
+
+``` {r diff_counts_setup_vsD1sameDose___CBC}
+
+CPnew_df_long <- list_of_datasets[["CBC"]] %>%
+   tidyr::pivot_longer(!c(vaccine,MacaqueID,celltype), names_to = "day", values_to = "value")
+
+#### log2
+###### columns = Gene + macaque__vax_day, rows = analytes
+df <- CPnew_df_long %>%
+  ### make long
+  
+  dplyr::mutate(Mac_dose_day = paste0(MacaqueID,"__",vaccine,"_",day),
+                Gene = celltype,
+                rowname = Gene,
+                value = log2(value + 0.5)) %>%
+  ### remove unndeede columns & make wide
+  dplyr::select(Mac_dose_day,Gene,rowname,value) %>%
+  tidyr::pivot_wider(names_from = "Mac_dose_day", values_from = "value") %>%
+  column_to_rownames()
+
+#annot <- msd_meta
+annot <- data.frame("Mac_dose_day"=setdiff(colnames(df),"Gene")) %>%
+  dplyr::mutate(MacaqueID = str_before_first(Mac_dose_day,"__"),
+                dose_day = str_after_first(Mac_dose_day,"__"),
+                vax_dose = str_before_first(dose_day,"_"),
+                timepoint = str_after_first(dose_day,"_"))
+  
+  
+
+id_var_of_interest <- "Mac_dose_day"
+var_of_interest <- "dose_day" ### matches groups in contrasts, no MacaqueID
+
+
+## set contrasts for each vax/day combination
+contrasts <- c("V1_D2-V1_D1","V1_D3-V1_D1","V1_D8-V1_D1",
+               "V2_D2-V2_D1","V2_D3-V2_D1","V2_D8-V2_D1",
+               "V3_D2-V3_D1","V3_D3-V3_D1","V3_D8-V3_D1",
+               "V8_D2-V8_D1","V8_D3-V8_D1","V8_D8-V8_D1"
+               )
+
+### To name output files
+contrast_name <- "CBCvsD1sameDose"
+#BarbaraOrder <- "" ### none set
+
+BarbaraOrder <- c("neutrophil_per_ul",
+                  "monocyte_per_ul",
+                  "platelet_k_per_ul",
+                  "lymphocyte_per_ul",
+                  "eosinophil_per_ul")
+
+fig_name_to_use <- "Fig3a_CBC"
+
+```
+
+``` {r diff_counts_calcs___CBC, ref.label=c('diff_counts_calcs'), echo = FALSE, include = FALSE}
+```
+
+
+
+```{r DE_setup_vsD1sameDose___CBC}
+## load data log2
+df <- CPnew_df_long %>%
+  dplyr::mutate(Mac_dose_day = paste0(MacaqueID,"__",vaccine,"_",day),
+                Gene = celltype,
+                celltype = NULL,
+                value = log2(value + 0.5)) %>%
+  ### remove unndeede columns & make wide
+  dplyr::select(Mac_dose_day,Gene,value) %>%
+  tidyr::pivot_wider(names_from = "Mac_dose_day", values_from = "value") 
+## load metadata
+targetfile_full <- data.frame("Mac_dose_day"=setdiff(colnames(df),"Gene")) %>%
+  dplyr::mutate(MacaqueID = str_before_first(Mac_dose_day,"__"),
+                dose_day = str_after_first(Mac_dose_day,"__"),
+                vax_dose = str_before_first(dose_day,"_"),
+                timepoint = str_after_first(dose_day,"_"))
+  
+
+## set contrasts for each vax/day combination
+contrasts_of_interest <- c("V1_D2-V1_D1","V1_D3-V1_D1","V1_D8-V1_D1",
+               "V2_D2-V2_D1","V2_D3-V2_D1","V2_D8-V2_D1",
+               "V3_D2-V3_D1","V3_D3-V3_D1","V3_D8-V3_D1",
+               "V8_D2-V8_D1","V8_D3-V8_D1","V8_D8-V8_D1"
+               )
+
+### To name output files
+contrast_name <- "CBCvsD1sameDose"
+
+
+### set vax doses to use for DE
+groups_for_DE <- c("V1","V2","V3","V8")
+
+
+timepoint_factor_order <- c("D1","D2","D3","D8")
+```
+
+
+
+
+```{r differential_expressionCWT___CBC, ref.label=c('differential_expressionCWT')}
+```
+
+
+
+
+``` {r heatmapsROWANN_vsD1sameDose____CBC, ref.label=c('heatmapsROWANN_vsD1sameDose'), results='asis', fig.width = 9, fig.height = 4}
+
+```
+
+
+
+### AVERAGE log2 Fold-change (FC) relative to D1 of same Vax dose {.tabset}
+
+prior of 0.5 added to all counts to enable log2FC of 0 eosinophils 
+
+AVERAGE ACROSS VACCINE DOSES ($log2FC = log_2(CP_{V_XD_Y} + 0.5) - log_2(CP_{V_XD_1} + 0.5)$)
+
+
+
+
+```{r DE_setup_vsD1sameDose___CBCave}
+
+############ first save the ave log2FC for each animal
+### To name output files
+contrast_name_sep <- "CBCvsD1sameDose"
+contrast_name <- "CBCvsD1aveByVax"
+
+
+######## save average log2FC df
+df_ave <- read.csv(file.path(outputTABLES_dir,paste0(params$study_name,"_diff_counts_",contrast_name_sep,".csv")), header = TRUE, check.names = FALSE) %>%
+  ### make longer
+  tidyr::pivot_longer(!Gene, names_to = "animal_contrast", values_to = "log2FC") %>%
+  ### separate animal and contrast
+  dplyr::mutate(MacaqueID = str_before_first(animal_contrast,"__"),
+                contrast = str_after_first(animal_contrast,"__"),
+                dayonly = paste0("aveVax_",str_before_first(str_after_first(contrast,"_"),"-"),"-aveVax_D1")) %>%
+  ### average across vax doses
+  dplyr::group_by(Gene,MacaqueID,dayonly) %>%
+  dplyr::summarise(avelog2FC = mean(log2FC, na.rm = TRUE)) %>%
+  ungroup() %>%
+  ### return to wide
+  dplyr::mutate(animal_contrast = paste0(MacaqueID,"__",dayonly)) %>%
+  dplyr::select(animal_contrast,Gene,avelog2FC) %>%
+  tidyr::pivot_wider(names_from = "animal_contrast", values_from = avelog2FC) 
+
+
+df_ave_meta <- data.frame("Mac_dose_day"=setdiff(colnames(df_ave),"Gene")) %>%
+  dplyr::mutate(MacaqueID = str_before_first(Mac_dose_day,"__"),
+                contrast = str_after_first(Mac_dose_day,"__"))
+
+write.csv(df_ave, file.path(outputTABLES_dir,paste0(params$study_name,"_diff_counts_",contrast_name,".csv")), row.names = FALSE, quote = FALSE)
+write.csv(df_ave_meta, file.path(outputTABLES_dir,paste0(params$study_name,"_diff_metadata_",contrast_name,".csv")), row.names = FALSE, quote = FALSE)
+
+
+
+
+## load data & log2
+df <- CPnew_df_long %>%
+  dplyr::mutate(Gene = celltype,
+                celltype = NULL,
+                value = log2(value + 0.5)) %>%
+  ### average across vax doses
+  dplyr::group_by(Gene,MacaqueID,day) %>%
+  dplyr::summarise(value = mean(value, na.rm = TRUE)) %>%
+  dplyr::ungroup() %>%
+  
+  dplyr::mutate(vaccine = "aveVax",
+                Mac_dose_day = paste0(MacaqueID,"__",vaccine,"_",day)) %>%
+                
+  ### remove unndeede columns & make wide
+  dplyr::select(Mac_dose_day,Gene,value) %>%
+  tidyr::pivot_wider(names_from = "Mac_dose_day", values_from = "value") 
+## load metadata
+targetfile_full <- data.frame("Mac_dose_day"=setdiff(colnames(df),"Gene")) %>%
+  dplyr::mutate(MacaqueID = str_before_first(Mac_dose_day,"__"),
+                dose_day = str_after_first(Mac_dose_day,"__"),
+                vax_dose = str_before_first(dose_day,"_"),
+                timepoint = str_after_first(dose_day,"_"))
+  
+
+## set contrasts for each vax/day combination
+contrasts_of_interest <- c("aveVax_D2-aveVax_D1","aveVax_D3-aveVax_D1","aveVax_D8-aveVax_D1"
+               )
+
+
+### set vax doses to use for DE
+groups_for_DE <- c("aveVax")
+
+
+timepoint_factor_order <- c("D1","D2","D3","D8")
+
+
+
+```
+
+
+
+
+```{r differential_expressionCWT___CBCave, ref.label=c('differential_expressionCWT')}
+```
+
+
+``` {r heatmapsROWANN_vsD1sameDose____CBCave, ref.label=c('heatmapsROWANN_vsD1sameDose'), results='asis', fig.width = 9, fig.height = 4}
+
+```
+
+
+
+
+## Data Tables {.tabset}
+
+### Raw data
+
+```{r print_raw}
+##save
+openxlsx::write.xlsx(list_of_datasets,file.path(outputTABLES_dir,paste0(params$study_name,"_list_of_rawdatasets.xlsx")))
+saveRDS(list_of_datasets,file = file.path(outputRData_dir,paste0(params$study_name,"_list_of_rawdatasets.rds")))
+
+#### add with button
+xfun::embed_file(file.path(outputTABLES_dir,paste0(params$study_name,"_list_of_rawdatasets.xlsx")), text = "Excel spreadsheet of raw datasets")
+
+
+
+```
+
+
+
+### Plotted values
+
+```{r print_plotted}
+##save
+openxlsx::write.xlsx(list_of_plotted,file.path(outputTABLES_dir,paste0(params$study_name,"_list_of_plotted.xlsx")))
+saveRDS(list_of_plotted,file = file.path(outputRData_dir,paste0(params$study_name,"_list_of_plotted.rds")))
+
+#### add with button
+xfun::embed_file(file.path(outputTABLES_dir,paste0(params$study_name,"_list_of_plotted.xlsx")), text = "Excel spreadsheet of plotted values")
+
+
+
+```
+
+
+### Stats 
+
+
+```{r print_stats, results='asis'}
+
+
+##save
+openxlsx::write.xlsx(list_of_stats,file.path(outputTABLES_dir,paste0(params$study_name,"_list_of_stats.xlsx")))
+saveRDS(list_of_stats,file = file.path(outputRData_dir,paste0(params$study_name,"_list_of_stats.rds")))
+
+#### add with button
+xfun::embed_file(file.path(outputTABLES_dir,paste0(params$study_name,"_list_of_stats.xlsx")), text = "Excel spreadsheet of stats")
+
+
+
+```
+
